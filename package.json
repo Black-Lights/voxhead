@@ -1,0 +1,76 @@
+{
+  "name": "voxhead",
+  "version": "0.0.1",
+  "description": "Give your AI agent a face — embeddable talking-avatar widget with real-time lip-sync: ASCII terminal head, particle cloud, or your own renderer.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./ascii": {
+      "types": "./dist/renderers/ascii.d.ts",
+      "import": "./dist/renderers/ascii.js"
+    },
+    "./particles": {
+      "types": "./dist/renderers/particles.d.ts",
+      "import": "./dist/renderers/particles.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "vite demo",
+    "build": "tsup && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "verify": "npm run typecheck && npm run build"
+  },
+  "keywords": [
+    "avatar",
+    "lip-sync",
+    "ai",
+    "agent",
+    "voice",
+    "ascii",
+    "webgl",
+    "three",
+    "web-component",
+    "widget"
+  ],
+  "author": "Mohd Ammar Mughees <mohammadammarmughees@gmail.com>",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "three": "^0.170.0",
+    "tsup": "^8.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^6.0.0"
+  },
+  "peerDependencies": {
+    "three": ">=0.150.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
+  },
+  "tsup": {
+    "entry": [
+      "src/index.ts",
+      "src/renderers/ascii.ts",
+      "src/renderers/particles.ts"
+    ],
+    "format": [
+      "esm"
+    ],
+    "sourcemap": true,
+    "clean": true,
+    "external": [
+      "three"
+    ]
+  }
+}
