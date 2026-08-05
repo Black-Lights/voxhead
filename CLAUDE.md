@@ -45,7 +45,7 @@ Out of scope for v0: viseme sync, GLTF/ARKit renderer, provider adapters, React 
 ## Roadmap after v0
 
 - **v1**: React wrapper, polish idle/thinking animations, theming API (colors, char ramp), npm publish.
-- **v2**: viseme adapters (Azure viseme events, ElevenLabs char timestamps), GLTF renderer with ARKit-52 blendshapes (Ready Player Me compatible), mic/VAD/interruption handling.
+- **v2**: realistic GLTF talking-character renderer (`voxhead/gltf`) — plan locked in `docs/V2-REALISTIC-AVATAR.md` (DECISIONS.md #11). ARKit-52 + Oculus-15 morph convention, three lip-sync tiers, JALI-style blending. NOTE: Ready Player Me shut down 2026-01-31 (Netflix) — do not reference it. Also: mic/VAD/interruption handling.
 
 ## Token economy — set up and use Graphify
 
