@@ -71,12 +71,17 @@ const LZ = 0.6799
  * A raymarched signed-distance-field head (ellipsoid skull, smooth-blended
  * jaw, nose, brow, carved eye sockets with gaze-able eyeballs, jaw-driven
  * mouth) shaded with a key + rim light and mapped through a character ramp.
+ * Facial features are made legible by a material overdraw pass: dark socket
+ * rings with bright pupils, state-driven eyebrow arcs (raise/furrow), a lip
+ * seam + rim highlight, and a nose ridge highlight with under-tip shadow.
  * Exported for smoke testing. Deterministic: everything derives from frame.t.
  */
 export class AsciiHeadModel {
   private readonly cols: number
   private readonly rows: number
   private readonly ramp: string
+  /** Dark feature char (brows, lip seam) — safe for 2-char ramps. */
+  private readonly dark: string
   private readonly lines: string[]
 
   // eased state (deterministic given the call sequence; first call snaps)
@@ -98,6 +103,9 @@ export class AsciiHeadModel {
   private mouthY = -0.4
   private socketR = 0.155
   private eyeR = 0.125
+  private browBase = 0.335
+  private browSlope = 0
+  private browIn = 0.13
   private gx = 0
   private gy = 0
   private gz = 1
@@ -112,6 +120,7 @@ export class AsciiHeadModel {
     this.rows = Math.max(8, Math.floor(opts?.rows ?? 32))
     const ramp = opts?.ramp ?? DEFAULT_RAMP
     this.ramp = ramp.length >= 2 ? ramp : DEFAULT_RAMP
+    this.dark = this.ramp.charAt(this.ramp.length > 2 ? 2 : 1)
     this.lines = new Array<string>(this.rows)
   }
 
@@ -208,6 +217,12 @@ export class AsciiHeadModel {
     const wide = 1 + wL * 0.15
     this.eyeR = 0.125 * wide * (1 - 0.9 * blink)
     this.socketR = 0.155 * wide * (1 - 0.4 * blink)
+
+    // brows: raised when listening, furrowed (inner ends down + in) when
+    // thinking — drawn as material overdraw in cell(), not SDF geometry
+    this.browBase = 0.335 + wL * 0.07 - wT * 0.015
+    this.browSlope = wT * 0.5
+    this.browIn = 0.13 - wT * 0.045
 
     // mouth: jaw drop + cavity shaped by spectral tilt
     this.jawDrop = amp * 0.2 * (0.35 + 0.65 * wS)
@@ -368,13 +383,38 @@ export class AsciiHeadModel {
     // mouth interior first — it's dark, so skip normal/lighting entirely
     const mr = this.mouthH < this.mouthW ? this.mouthH : this.mouthW
     const mD = ell(hx, hy, hz, 0, this.mouthY, 0.55, this.mouthW, this.mouthH, 0.3, mr)
+    const open = this.mouthH > 0.055
     if (mD < 0.006) {
-      // deep cavity hits (back wall, hz < 0.45) read as a real hole; the lip
-      // cut-rim (hz ≥ 0.45) keeps a dark char so the opening has an edge
+      // closed: the shallow cut is the lip seam — draw it as a firm dark line.
+      // open: deep cavity hits (back wall) are a real hole; the cut-rim keeps
+      // a dark char so the opening has an inner edge
+      if (!open) return this.dark
       return hz < 0.42 ? ' ' : this.ramp.charAt(1)
     }
+    // lips: when open, a bright rim ring makes the opening crisp; when closed,
+    // a dark seam line + lower-lip catch light keep the mouth readable
+    let lipHi = false
+    if (open) {
+      if (mD < 0.045 && hz > 0.45) lipHi = true
+    } else if (hy < -0.2 && hz > 0.45) {
+      const lw = this.mouthW + 0.05
+      if (axm < lw) {
+        const sy = hy - this.mouthY
+        const th = 0.009 + 0.024 * (1 - (axm * axm) / (lw * lw))
+        if (sy > -th && sy < th) return this.dark // seam
+        if (sy <= -th && sy > -0.075 && axm < lw * 0.6) lipHi = true
+      }
+    }
 
-    // eye check next: pupil cells are flat dark — no lighting needed either
+    // eyebrows: two short crisp dark arcs above the sockets (material overdraw)
+    if (hy > 0.2 && hz > 0.42 && axm > this.browIn && axm < 0.38) {
+      const arch = axm - 0.28
+      const by = this.browBase - 0.6 * arch * arch + this.browSlope * arch
+      const bd = hy - by
+      if (bd > -0.028 && bd < 0.032) return this.dark
+    }
+
+    // eye check next: pupils overdraw bright — no lighting needed for them
     let onEye = false
     const edx = axm - 0.28, edy = hy - 0.19, edz = hz - 0.5
     const eyeD = Math.sqrt(edx * edx + edy * edy + edz * edz) - this.eyeR
@@ -385,7 +425,8 @@ export class AsciiHeadModel {
       const eln = 1 / (Math.sqrt(ex * ex + ey * ey + ez * ez) + 1e-9)
       ex *= eln; ey *= eln; ez *= eln
       const look = ex * this.gx + ey * this.gy + ez * this.gz
-      if (look > 0.86) return this.ramp.charAt(1) // pupil
+      // pupil: compact bright cluster — the anchor that survives small sizes
+      if (look > 0.95) return this.ramp.charAt(this.ramp.length - 1)
     }
 
     // normal (forward differences on the slim SDF — 3 cheap taps)
@@ -406,16 +447,27 @@ export class AsciiHeadModel {
 
     let lum: number
     if (onEye) {
-      lum = 0.5 + 0.4 * lambert // sclera
+      lum = 0.45 + 0.25 * lambert // sclera: mid ring so the pupil stays king
     } else {
-      lum = 0.13 + 0.74 * lambert + rim
-      // hollow of the socket: darken flat (normals don't see the carve)
+      lum = 0.24 + 0.66 * lambert + rim
+      // hollow of the socket: hard flat darkening (normals don't see the
+      // carve) — the dark ring is what makes the bright eyeball read
       const sdx = axm - 0.28, sdy = hy - 0.2, sdz = hz - 0.6
       const sD = Math.sqrt(sdx * sdx + sdy * sdy + sdz * sdz) - this.socketR
-      if (sD < 0.02) lum *= 0.55
-      // nostrils: two dark dots under the nose (squared distance, no sqrt)
-      const ndx = axm - 0.06, ndy = hy + 0.27, ndz = hz - 0.7
-      if (ndx * ndx + ndy * ndy + ndz * ndz < 0.005) lum *= 0.4
+      if (sD < 0.02) lum *= 0.22
+      else if (sD < 0.06) lum *= 0.5
+      // nose: bright ridge line + shadow band under the tip
+      if (hz > 0.6) {
+        if (axm < 0.03 && hy > -0.28 && hy < 0.1 && hz > 0.7) {
+          if (lum < 0.8) lum = 0.8
+        } else if (axm < 0.11 && hy > -0.37 && hy < -0.28) {
+          lum *= 0.3
+        }
+        // nostrils: two dark dots under the nose (squared distance, no sqrt)
+        const ndx = axm - 0.06, ndy = hy + 0.27, ndz = hz - 0.7
+        if (ndx * ndx + ndy * ndy + ndz * ndz < 0.005) lum *= 0.4
+      }
+      if (lipHi && lum < 0.72) lum = 0.72
     }
 
     lum = clamp01(lum * this.bright)
