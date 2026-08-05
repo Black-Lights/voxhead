@@ -4,6 +4,7 @@ import type { AvatarState, FrameSource, VoxheadRenderer } from './types'
 export class Voxhead {
   private raf = 0
   private running = false
+  private disposed = false
 
   constructor(
     private source: FrameSource,
@@ -12,6 +13,12 @@ export class Voxhead {
 
   async mount(container: HTMLElement): Promise<this> {
     await this.renderer.init(container)
+    if (this.disposed) {
+      // dispose() ran while init was pending — tear down what init created
+      // instead of starting a loop nothing can stop.
+      this.renderer.dispose()
+      return this
+    }
     this.running = true
     const tick = () => {
       if (!this.running) return
@@ -27,6 +34,8 @@ export class Voxhead {
   }
 
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
     this.running = false
     cancelAnimationFrame(this.raf)
     this.renderer.dispose()
