@@ -28,6 +28,10 @@ export class AnalyserSource implements FrameSource {
   private t0: number
   private smoothing: number
   private inputNode?: AudioNode
+  /** True when we created inputNode ourselves (stream/media sources). */
+  private ownsInputNode = false
+  /** A media element may be passed to createMediaElementSource only once — ever. */
+  private mediaSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>()
 
   constructor(opts: AnalyserSourceOptions = {}) {
     this.ownsCtx = !opts.context
@@ -36,9 +40,11 @@ export class AnalyserSource implements FrameSource {
     this.analyser.fftSize = opts.fftSize ?? 1024
     this.analyser.smoothingTimeConstant = 0.5
     this.freq = new Uint8Array(this.analyser.frequencyBinCount)
-    this.bands = new Float32Array(opts.bandCount ?? 16)
+    this.bands = new Float32Array(Math.max(1, Math.floor(opts.bandCount ?? 16)))
     this.smoothing = opts.smoothing ?? 0.7
-    this.t0 = this.ctx.currentTime
+    // performance.now, not ctx.currentTime — a suspended context (pre-gesture)
+    // freezes currentTime, which would freeze idle animation on page load.
+    this.t0 = performance.now() / 1000
   }
 
   /**
@@ -47,20 +53,48 @@ export class AnalyserSource implements FrameSource {
    * Reconnecting replaces the previous input.
    */
   connect(input: MediaStream | HTMLMediaElement | AudioNode): this {
-    this.inputNode?.disconnect()
+    this.detachInput()
+    // Undo any analyser→destination routing from a previous media element —
+    // otherwise a mic stream connected later would feed the speakers (echo).
+    this.analyser.disconnect()
     if (input instanceof MediaStream) {
       this.inputNode = this.ctx.createMediaStreamSource(input)
+      this.ownsInputNode = true
       this.inputNode.connect(this.analyser)
     } else if (input instanceof AudioNode) {
       this.inputNode = input
+      this.ownsInputNode = false
       input.connect(this.analyser)
     } else {
-      const node = this.ctx.createMediaElementSource(input)
+      let node = this.mediaSources.get(input)
+      if (!node) {
+        node = this.ctx.createMediaElementSource(input)
+        this.mediaSources.set(input, node)
+      }
       this.inputNode = node
+      this.ownsInputNode = true
       node.connect(this.analyser)
       this.analyser.connect(this.ctx.destination)
     }
     return this
+  }
+
+  /**
+   * Nodes we created are fully disconnected; a caller-owned AudioNode loses
+   * only its edge into the analyser — its other routing (e.g. → destination)
+   * belongs to the host. Same reason we never stop MediaStream tracks.
+   */
+  private detachInput(): void {
+    const node = this.inputNode
+    if (!node) return
+    try {
+      if (this.ownsInputNode) node.disconnect()
+      else node.disconnect(this.analyser)
+    } catch {
+      // already disconnected by the host — nothing to detach
+    }
+    this.inputNode = undefined
+    this.ownsInputNode = false
   }
 
   /** Call from a user gesture — browsers keep the AudioContext suspended until one. */
@@ -85,7 +119,7 @@ export class AnalyserSource implements FrameSource {
     const raw = Math.min(1, (sum / n) * 2.5)
     this.amplitude = this.amplitude * this.smoothing + raw * (1 - this.smoothing)
     return {
-      t: this.ctx.currentTime - this.t0,
+      t: performance.now() / 1000 - this.t0,
       amplitude: this.amplitude,
       bands: this.bands,
       state: this.state,
@@ -93,7 +127,7 @@ export class AnalyserSource implements FrameSource {
   }
 
   dispose(): void {
-    this.inputNode?.disconnect()
+    this.detachInput()
     this.analyser.disconnect()
     if (this.ownsCtx) void this.ctx.close()
   }
