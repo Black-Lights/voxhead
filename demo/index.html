@@ -4,35 +4,50 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>voxhead demo</title>
+  <link rel="icon" href="data:," />
   <style>
     body {
       margin: 0; min-height: 100vh; display: flex; flex-direction: column;
       align-items: center; justify-content: center; gap: 16px;
       background: #0a0a0a; color: #e5e5e5; font-family: monospace;
     }
-    #stage { border: 1px solid #333; }
-    button, select, label {
+    h1 { margin: 0; color: #4ade80; font-weight: normal; letter-spacing: 0.3em; }
+    #stage {
+      width: 560px; height: 480px; border: 1px solid #333;
+      background: #000; overflow: hidden;
+    }
+    vox-head { display: block; width: 100%; height: 100%; }
+    button, select, label.btn {
       font: inherit; padding: 8px 14px; background: #111; color: #4ade80;
       border: 1px solid #4ade80; cursor: pointer;
     }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; }
     input[type="file"] { display: none; }
+    #status { min-height: 1.2em; font-size: 13px; color: #737373; }
+    #status.error { color: #f87171; }
   </style>
 </head>
 <body>
   <h1>voxhead</h1>
-  <div id="stage"></div>
+  <div id="stage">
+    <vox-head id="head" renderer="ascii" state="idle" cols="64" rows="32" color="#4ade80"></vox-head>
+  </div>
   <div class="row">
+    <select id="renderer" title="renderer">
+      <option value="ascii">ascii</option>
+      <option value="particles">particles</option>
+    </select>
     <button id="mic">use mic</button>
-    <label for="file">play audio file</label>
+    <label class="btn" for="file">play audio file</label>
     <input type="file" id="file" accept="audio/*" />
-    <select id="state">
+    <select id="state" title="state">
       <option>idle</option>
       <option>listening</option>
       <option>thinking</option>
       <option>speaking</option>
     </select>
   </div>
+  <div id="status">click a control — audio needs a user gesture</div>
   <script type="module" src="./main.ts"></script>
 </body>
 </html>
