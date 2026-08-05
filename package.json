@@ -27,7 +27,8 @@
     "dev": "vite demo",
     "build": "tsup && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "verify": "npm run typecheck && npm run build"
+    "smoke": "node scripts/smoke-ascii.mjs",
+    "verify": "npm run typecheck && npm run build && npm run smoke"
   },
   "keywords": [
     "avatar",
