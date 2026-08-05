@@ -2,13 +2,44 @@
 
 Give your AI agent a face. `voxhead` is an embeddable talking-avatar widget with real-time lip-sync — a retro ASCII terminal head, a WebGL particle cloud, or your own renderer — that plugs into any voice backend via a `MediaStream`, `HTMLMediaElement`, or Web Audio node.
 
-**Status: pre-release scaffold.** Core contracts, analyser-driven audio source, and run loop are in place; signature renderers are in progress. See `CLAUDE.md` for the roadmap.
+**Status: v0 — working.** ASCII head (raymarched, zero-dep), particle cloud (three.js), `<vox-head>` web component, and demo rig are implemented; not yet published to npm.
 
 ## Quickstart (dev)
 
 ```sh
 npm install
 npm run dev     # vite demo — mic or audio-file input driving the avatar
+npm run verify  # typecheck + build + ASCII smoke render
+```
+
+## Usage
+
+Drop-in web component (importing `voxhead` registers `<vox-head>`):
+
+```html
+<script type="module">
+  import 'voxhead'
+  const head = document.querySelector('vox-head')
+  // From a user gesture (audio needs one):
+  head.connect(audioElementOrStreamOrNode)
+  head.setState('speaking') // 'idle' | 'listening' | 'thinking' | 'speaking'
+</script>
+
+<vox-head renderer="ascii" cols="64" rows="32" color="#4ade80"></vox-head>
+```
+
+`renderer="particles"` loads the three.js particle cloud on demand — install the optional peer dep `three` to use it. The head idles (sway, blinks, breathing) as soon as it's in the DOM, before any audio is connected.
+
+Imperative API, no web component:
+
+```ts
+import { AnalyserSource, Voxhead } from 'voxhead'
+import { AsciiRenderer } from 'voxhead/ascii'
+
+const source = new AnalyserSource()
+const head = await new Voxhead(source, new AsciiRenderer()).mount(container)
+source.connect(myAudio) // MediaStream | HTMLMediaElement | AudioNode
+head.setState('speaking')
 ```
 
 ## Design in one paragraph

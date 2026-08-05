@@ -24,10 +24,16 @@ Two worktrees develop the same MVP from the same baseline commit, and Ammar judg
 
 Rules for both sides: implement the CLAUDE.md MVP checklist independently; never read or edit the other worktree; no merging or cherry-picking between the branches until Ammar declares a winner; the `npm run verify` gate and bundle budgets apply equally. Judging criteria: (1) does the demo face feel alive, (2) verify gate green, (3) bundle budgets respected, (4) code quality against the locked contracts, (5) how much steering was needed. Winner becomes the mainline; the loser's good ideas get cherry-picked afterward. `AGENTS.md` exists so non-Claude agents load this same guidance.
 
+## 7 — 2026-08-05 — Integration target is portfolio-website, not career-db (correction, scouted)
+Prior docs said the assistant lives in career-db. A read-only scout of both repos found: `C:\dev\career-db` is content/data only (Markdown + Python, no frontend) — it feeds the assistant `public-view.json`. The live assistant is in `C:\dev\portfolio-website` (Nuxt 3.16 + Vue 3.5, npm, SSR on, Vercel git-deploy). Integration facts that matter for voxhead: mount in `components\PublicAssistantWidget.vue` (already `<ClientOnly>`); lifecycle seam in `composables\usePublicChat.ts` (`sending` + last message content/steps → idle/thinking/speaking; `listening` has no driver — no mic exists); the site has zero audio today, so v1 wiring is state-driven (token-arrival rate as pseudo-envelope) with a later `server\api\assistant\speak.post.ts` TTS route for real lip-sync; `file:../voxhead` breaks Vercel builds — publish to npm or vendor a packed tarball; register the element via a `.client.ts` plugin + `isCustomElement` compiler option, drive it through a template ref, not attribute bindings.
+
 ## Session handoffs
 
 - 2026-08-05 — Scaffold session (from Personal_DB): project created, contracts + AnalyserSource + run loop + placeholder ASCII face written, `npm run verify` green, Graphify/DeepSeek configured. Next: real ASCII head (MVP task 1).
+- 2026-08-05 — v0 implementation session (Claude Code side of #6): every MVP item except portfolio integration landed — raymarched ASCII head (~2 ms/frame, headless smoke gate `npm run smoke`), three.js particles, `<vox-head>` element (particles dynamically imported), demo dogfooding the element. `npm run verify` green; demo browser-verified in headless Edge (idle motion moving, both renderers, switching round-trips, no console errors). Review fixes applied: media-element reconnect (createMediaElementSource cached per element), Voxhead mount/dispose race, caller-owned AudioNode no longer blanket-disconnected, demo stops mic tracks (library never stops caller-owned tracks — ownership stays with the host, per #2's no-transport rule), WebGL-failure fallback to ascii, bandCount NaN guard. Next: portfolio integration per #7, npm publish (add LICENSE file first — `npm pack` ships without one).
 
 ## Open questions
 
-(none yet)
+- `prefers-reduced-motion` (quality bar) is not implemented yet in either renderer — deferred to v1 polish; plan: keep mouth/state cues, damp ambient sway/swirl/shimmer.
+- Bundle-budget reading: tsup prints `index.js` at ~7.8 kB (within the ≤10 kB budget), but the root import also pulls the shared ascii chunk (~11.5 kB) since the element defaults to ascii statically. If the budget means "total bytes on root import", the element may need to import ascii dynamically too.
+- Graphify is not yet installed on this machine's PATH (CLAUDE.md token-economy setup pending).

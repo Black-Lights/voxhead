@@ -1,12 +1,12 @@
 # voxhead
 
-voxhead is an embeddable talking-avatar web component for AI agents — TypeScript, published to npm, first consumed by the assistant on Ammar's Next.js portfolio. Real-time lip-sync drives stylized faces: ASCII terminal head, WebGL particle cloud, later GLTF/ARKit morph targets. Bring-your-own agent backend.
+voxhead is an embeddable talking-avatar web component for AI agents — TypeScript, published to npm, first consumed by the assistant on Ammar's Nuxt portfolio (`C:\dev\portfolio-website`, per DECISIONS.md #7). Real-time lip-sync drives stylized faces: ASCII terminal head, WebGL particle cloud, later GLTF/ARKit morph targets. Bring-your-own agent backend.
 
 **Read this file before touching anything.** `src/` is the single source of truth; `dist/` is generated — never edit it; `demo/` and the portfolio integration are consumers. If a fix belongs in the package, don't patch the consumer.
 
 ## Prime directive — SHIP FAST
 
-The explicit priority (Ammar, 2026-08-05): **get a working, deployable v0 quickly, improve later.** First integration target is the AI assistant on Ammar's portfolio (career-db project, assistant is already live in production). Trenlens comes after. When in doubt between "polished" and "working today", choose working today.
+The explicit priority (Ammar, 2026-08-05): **get a working, deployable v0 quickly, improve later.** First integration target is the AI assistant on Ammar's portfolio — the `portfolio-website` repo (Nuxt 3, Vercel; assistant live in production). career-db is only the data source feeding that assistant (DECISIONS.md #7). Trenlens comes after. When in doubt between "polished" and "working today", choose working today.
 
 ## Hard rules
 
@@ -34,11 +34,11 @@ The explicit priority (Ammar, 2026-08-05): **get a working, deployable v0 quickl
 ## MVP scope (v0 — what "done, deployable" means)
 
 - [x] Scaffold, contracts, `AnalyserSource`, `Voxhead` run loop
-- [ ] ASCII terminal head renderer (`voxhead/ascii`) — signature look, must feel alive
-- [ ] Particle cloud renderer (`voxhead/particles`) — three.js, reacts to FFT bands
-- [ ] `<vox-head>` web component + tiny imperative API (`connect(input)`, `setState(s)`)
-- [ ] Demo page polished enough to show off
-- [ ] Integrated into portfolio assistant (career-db repo) — speaks when the assistant responds
+- [x] ASCII terminal head renderer (`voxhead/ascii`) — raymarched SDF head → char ramp, zero-dep, ~2 ms/frame at 64×32; headless smoke via `npm run smoke` (pure `AsciiHeadModel`)
+- [x] Particle cloud renderer (`voxhead/particles`) — three.js point cloud, per-band displacement, eased state blending
+- [x] `<vox-head>` web component + tiny imperative API (`connect(input)`, `setState(s)`) — ascii static, particles dynamically imported so three stays out of the core path
+- [x] Demo page polished enough to show off — verified live in headless Edge (idle animation moving, both renderers, state + renderer switching)
+- [ ] Integrated into portfolio assistant (portfolio-website repo) — speaks when the assistant responds
 
 Out of scope for v0: viseme sync, GLTF/ARKit renderer, provider adapters, React wrapper, docs site, tests beyond a smoke check. **Keep this checklist current** — tick items as they land; session handoff notes go in `docs/DECISIONS.md`.
 
