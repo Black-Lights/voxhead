@@ -30,6 +30,9 @@ Prior docs said the assistant lives in career-db. A read-only scout of both repo
 ## 8 — 2026-08-05 — `pulse()` synthetic amplitude on `<vox-head>`
 The first real consumer (portfolio assistant, #7) streams text with no audio, so the `speaking` state alone would leave the mouth shut. `VoxheadElement.pulse(strength?)` spikes a synthetic amplitude that decays over ~250 ms; hosts call it per streamed token/word. Ignored once real audio is connected — the analyser path is unchanged. Also: `font-size` joined the forwarded ascii attributes so small embeds (panel headers) can shrink the char grid instead of overflowing.
 
+## 9 — 2026-08-05 — Particle renderer rebuilt on real face geometry (correction from Ammar)
+Ammar's demo verdict: the particle head "is not a face" (two blurred ellipsoids + turntable — correct), and the detailed expressive face should come to particles first, ASCII second. Rebuilt from scratch on **MediaPipe's canonical face model** (468-vertex human face, Apache-2.0, baked quantized into `src/renderers/facemesh.ts` with attribution — we embed the open *data*, no library dependency). Particles are area+feature-weighted samples on the mesh; look = rim-light brightness baked per particle (curvature glow), dark eye sockets with explicit bright iris clusters, mouth-slit shadow; expression rig = jaw hinge around the ear axis (amplitude), smile corners, brow raise/furrow, deterministic blinks, gaze/tilt per state. No turntable — a face should face you. Default count 3500→9000, size 0.026.
+
 ## Session handoffs
 
 - 2026-08-05 — Scaffold session (from Personal_DB): project created, contracts + AnalyserSource + run loop + placeholder ASCII face written, `npm run verify` green, Graphify/DeepSeek configured. Next: real ASCII head (MVP task 1).

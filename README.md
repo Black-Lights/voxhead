@@ -50,4 +50,5 @@ Audio sources produce `LipSyncFrame`s (`{ t, amplitude, bands, visemes?, state }
 
 ## License
 
-MIT
+MIT. The particle renderer's face geometry is sampled from Google MediaPipe's
+canonical face model (Apache License 2.0) — see `src/renderers/facemesh.ts`.

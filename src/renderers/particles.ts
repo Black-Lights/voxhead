@@ -1,19 +1,24 @@
 import * as THREE from 'three'
 import type { AvatarState, LipSyncFrame, VoxheadRenderer } from '../types'
+import { FACE_TRIS, FACE_VERTS, LM, lm } from './facemesh'
 
 /**
- * WebGL particle-cloud head. three.js is an optional peer dependency —
+ * WebGL particle-cloud face. three.js is an optional peer dependency —
  * it may be imported in this module only, never in core.
  *
- * All animation is driven by `frame.t`; home positions are generated with a
- * seeded PRNG so the cloud is fully deterministic frame-to-frame.
+ * Particle homes are sampled on MediaPipe's canonical face model (see
+ * facemesh.ts — real human face geometry, Apache-2.0), so the cloud reads
+ * unmistakably as a face: lips, nose, eye sockets, brow ridges. On top sits
+ * a small procedural expression rig (jaw hinge, smile corners, brows, blinks)
+ * driven by LipSyncFrame state + amplitude. All animation derives from
+ * `frame.t`; sampling uses a seeded PRNG, so the cloud is deterministic.
  */
 export interface ParticlesRendererOptions {
-  /** Particle count. Default 3500. */
+  /** Particle count. Default 9000. */
   count?: number
   /** Particle color (any CSS color three accepts). Default '#4ade80'. */
   color?: string
-  /** Particle size in world units. Default 0.05. */
+  /** Particle size in world units. Default 0.026. */
   size?: number
   /** Canvas clear color; null = transparent. Default null. */
   background?: string | null
@@ -28,8 +33,6 @@ const STATE_INDEX: Record<AvatarState, number> = {
 
 const BAND_COUNT = 16
 const TWO_PI = Math.PI * 2
-/** Base yaw so the head sits in a 3/4 view for a camera on +z. */
-const BASE_YAW = -0.45
 
 /** Deterministic PRNG (mulberry32). */
 function mulberry32(seed: number): () => number {
@@ -43,6 +46,11 @@ function mulberry32(seed: number): () => number {
   }
 }
 
+function gauss(dx: number, dy: number, dz: number, sigma: number): number {
+  const w = Math.exp(-(dx * dx + dy * dy + dz * dz) / (2 * sigma * sigma))
+  return w < 0.02 ? 0 : w
+}
+
 export class ParticlesRenderer implements VoxheadRenderer {
   private readonly count: number
   private readonly color: string
@@ -52,17 +60,29 @@ export class ParticlesRenderer implements VoxheadRenderer {
   // Precomputed, immutable after construction.
   private readonly homes: Float32Array
   private readonly normals: Float32Array
-  private readonly jitter: Float32Array
   private readonly phase: Float32Array
-  private readonly mouthW: Float32Array
   private readonly bandIdx: Uint8Array
+  // Expression-region weights per particle.
+  private readonly jawW: Float32Array
+  private readonly lipUpW: Float32Array
+  private readonly cornerW: Float32Array
+  private readonly browW: Float32Array
+  private readonly eyeLW: Float32Array
+  private readonly eyeRW: Float32Array
 
+  // Feature anchors (from landmarks).
+  private readonly eyeLC: [number, number, number]
+  private readonly eyeRC: [number, number, number]
+  private readonly jawPivotY: number
+  private readonly jawPivotZ: number
+
+  /** Static per-particle brightness (rim-light + feature glow), baked once. */
+  private readonly colors: Float32Array
   // Per-frame scratch state (no per-frame allocations).
   private readonly positions: Float32Array
   private readonly smoothBands = new Float32Array(BAND_COUNT)
   private readonly weights = new Float32Array(4) // idle, listening, thinking, speaking
   private lastT = -1
-  private idleYaw = 0
 
   // three lifecycle (null until init).
   private renderer: THREE.WebGLRenderer | null = null
@@ -75,97 +95,249 @@ export class ParticlesRenderer implements VoxheadRenderer {
   private observer: ResizeObserver | null = null
 
   constructor(opts: ParticlesRendererOptions = {}) {
-    this.count = Math.max(1, Math.floor(opts.count ?? 3500))
+    this.count = Math.max(1, Math.floor(opts.count ?? 9000))
     this.color = opts.color ?? '#4ade80'
-    this.size = opts.size ?? 0.05
+    this.size = opts.size ?? 0.026
     this.background = opts.background ?? null
     this.weights[0] = 1 // start fully idle
 
     const n = this.count
     this.homes = new Float32Array(n * 3)
     this.normals = new Float32Array(n * 3)
-    this.jitter = new Float32Array(n * 3)
     this.phase = new Float32Array(n)
-    this.mouthW = new Float32Array(n)
     this.bandIdx = new Uint8Array(n)
+    this.jawW = new Float32Array(n)
+    this.lipUpW = new Float32Array(n)
+    this.cornerW = new Float32Array(n)
+    this.browW = new Float32Array(n)
+    this.eyeLW = new Float32Array(n)
+    this.eyeRW = new Float32Array(n)
+    this.colors = new Float32Array(n * 3)
     this.positions = new Float32Array(n * 3)
-    this.buildHead()
+
+    const eu = lm(LM.eyeUpperL)
+    const el = lm(LM.eyeLowerL)
+    this.eyeLC = [(eu[0] + el[0]) / 2, (eu[1] + el[1]) / 2, (eu[2] + el[2]) / 2]
+    const ru = lm(LM.eyeUpperR)
+    const rl = lm(LM.eyeLowerR)
+    this.eyeRC = [(ru[0] + rl[0]) / 2, (ru[1] + rl[1]) / 2, (ru[2] + rl[2]) / 2]
+    const ear = lm(LM.earL)
+    this.jawPivotY = ear[1]
+    this.jawPivotZ = ear[2]
+
+    this.buildFace()
     this.positions.set(this.homes)
   }
 
   /**
-   * Head silhouette: an ellipsoid skull plus a smaller lower-front jaw/chin
-   * ellipsoid. Particles sit on slightly jittered shells; each stores its
-   * outward normal, a deterministic scatter direction, an animation phase,
-   * a gaussian "mouth" weight, and an FFT band assigned by height (bass at
-   * the jaw, treble at the crown).
+   * Sample particle homes on the canonical face mesh: area-weighted triangle
+   * pick + uniform barycentric point, jittered slightly along the face normal
+   * for shell thickness. Region weights come from landmark-anchored gaussians
+   * and a chin-ramp for the jaw.
    */
-  private buildHead(): void {
-    const rand = mulberry32(0x51e5)
-    const n = this.count
-    const skullCount = Math.floor(n * 0.78)
+  private buildFace(): void {
+    const rand = mulberry32(0xface5)
+    const triCount = FACE_TRIS.length / 3
 
-    // center x/y/z, radii x/y/z
-    const skull = [0, 0.28, 0, 0.72, 0.86, 0.8] as const
-    const jaw = [0, -0.52, 0.3, 0.44, 0.46, 0.5] as const
-    const mouthX = 0
-    const mouthY = -0.42
-    const mouthZ = 0.66
-    const mouthSigma2 = 2 * 0.3 * 0.3
+    const lipTop = lm(LM.upperLipOuter)[1]
+    const chinY = lm(LM.chin)[1]
+    const cornerL = lm(LM.mouthCornerL)
+    const cornerR = lm(LM.mouthCornerR)
+    const browL = lm(LM.browL)
+    const browR = lm(LM.browR)
+    const lipUp = lm(LM.upperLipOuter)
+    const lipLo = lm(LM.lowerLipOuter)
+    const nose = lm(LM.noseTip)
+    const li = lm(LM.upperLipInner)
+    const lo = lm(LM.lowerLipInner)
+    const mouthC = [(li[0] + lo[0]) / 2, (li[1] + lo[1]) / 2, (li[2] + lo[2]) / 2] as const
+
+    // Feature score: how "interesting" a point is (lips/eyes/brows/nose).
+    // Used to oversample feature triangles and to add a glow bonus.
+    const featScore = (x: number, y: number, z: number): number =>
+      Math.min(
+        1,
+        gauss(x - lipUp[0], y - lipUp[1], z - lipUp[2], 0.12) +
+          gauss(x - lipLo[0], y - lipLo[1], z - lipLo[2], 0.12) +
+          gauss(x - cornerL[0], y - cornerL[1], z - cornerL[2], 0.08) +
+          gauss(x - cornerR[0], y - cornerR[1], z - cornerR[2], 0.08) +
+          gauss(x - this.eyeLC[0], y - this.eyeLC[1], z - this.eyeLC[2], 0.11) +
+          gauss(x - this.eyeRC[0], y - this.eyeRC[1], z - this.eyeRC[2], 0.11) +
+          gauss(x - browL[0], y - browL[1], z - browL[2], 0.11) +
+          gauss(x - browR[0], y - browR[1], z - browR[2], 0.11) +
+          gauss(x - nose[0], y - nose[1], z - nose[2], 0.14),
+      )
+
+    // Cumulative triangle weights: area x (1 + 5·feature) — features get
+    // several times the particle density of cheeks/forehead.
+    const cumArea = new Float64Array(triCount)
+    let total = 0
+    for (let t = 0; t < triCount; t++) {
+      const ia = (FACE_TRIS[t * 3] ?? 0) * 3
+      const ib = (FACE_TRIS[t * 3 + 1] ?? 0) * 3
+      const ic = (FACE_TRIS[t * 3 + 2] ?? 0) * 3
+      const abx = (FACE_VERTS[ib] ?? 0) - (FACE_VERTS[ia] ?? 0)
+      const aby = (FACE_VERTS[ib + 1] ?? 0) - (FACE_VERTS[ia + 1] ?? 0)
+      const abz = (FACE_VERTS[ib + 2] ?? 0) - (FACE_VERTS[ia + 2] ?? 0)
+      const acx = (FACE_VERTS[ic] ?? 0) - (FACE_VERTS[ia] ?? 0)
+      const acy = (FACE_VERTS[ic + 1] ?? 0) - (FACE_VERTS[ia + 1] ?? 0)
+      const acz = (FACE_VERTS[ic + 2] ?? 0) - (FACE_VERTS[ia + 2] ?? 0)
+      const cx = aby * acz - abz * acy
+      const cy = abz * acx - abx * acz
+      const cz = abx * acy - aby * acx
+      const area = Math.sqrt(cx * cx + cy * cy + cz * cz) / 2
+      const mx = ((FACE_VERTS[ia] ?? 0) + (FACE_VERTS[ib] ?? 0) + (FACE_VERTS[ic] ?? 0)) / 3
+      const my =
+        ((FACE_VERTS[ia + 1] ?? 0) + (FACE_VERTS[ib + 1] ?? 0) + (FACE_VERTS[ic + 1] ?? 0)) / 3
+      const mz =
+        ((FACE_VERTS[ia + 2] ?? 0) + (FACE_VERTS[ib + 2] ?? 0) + (FACE_VERTS[ic + 2] ?? 0)) / 3
+      total += area * (1 + 5 * featScore(mx, my, mz))
+      cumArea[t] = total
+    }
+
+    // Reserve a small quota for explicit iris clusters — the eyes are what
+    // makes the cloud read as a face at a glance.
+    const irisN = Math.max(24, Math.floor(this.count * 0.015))
+    const mainCount = Math.max(0, this.count - irisN * 2)
 
     let yMin = Infinity
     let yMax = -Infinity
-    for (let i = 0; i < n; i++) {
-      const e = i < skullCount ? skull : jaw
-      // Uniform direction on the unit sphere.
-      const u = rand() * 2 - 1
-      const a = rand() * TWO_PI
-      const s = Math.sqrt(Math.max(0, 1 - u * u))
-      const dx = s * Math.cos(a)
-      const dy = u
-      const dz = s * Math.sin(a)
-      const shell = 0.88 + rand() * 0.14
+    for (let i = 0; i < mainCount; i++) {
+      // Area-weighted triangle pick (binary search in cumulative areas).
+      const r = rand() * total
+      let lo = 0
+      let hi = triCount - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if ((cumArea[mid] ?? 0) < r) lo = mid + 1
+        else hi = mid
+      }
+      const ia = (FACE_TRIS[lo * 3] ?? 0) * 3
+      const ib = (FACE_TRIS[lo * 3 + 1] ?? 0) * 3
+      const ic = (FACE_TRIS[lo * 3 + 2] ?? 0) * 3
 
-      const x = e[0] + dx * e[3] * shell
-      const y = e[1] + dy * e[4] * shell
-      const z = e[2] + dz * e[5] * shell
+      // Uniform barycentric coordinates.
+      let u = rand()
+      let v = rand()
+      if (u + v > 1) {
+        u = 1 - u
+        v = 1 - v
+      }
+      const w = 1 - u - v
+      let x = w * (FACE_VERTS[ia] ?? 0) + u * (FACE_VERTS[ib] ?? 0) + v * (FACE_VERTS[ic] ?? 0)
+      let y =
+        w * (FACE_VERTS[ia + 1] ?? 0) + u * (FACE_VERTS[ib + 1] ?? 0) + v * (FACE_VERTS[ic + 1] ?? 0)
+      let z =
+        w * (FACE_VERTS[ia + 2] ?? 0) + u * (FACE_VERTS[ib + 2] ?? 0) + v * (FACE_VERTS[ic + 2] ?? 0)
+
+      // Face normal of the picked triangle.
+      const abx = (FACE_VERTS[ib] ?? 0) - (FACE_VERTS[ia] ?? 0)
+      const aby = (FACE_VERTS[ib + 1] ?? 0) - (FACE_VERTS[ia + 1] ?? 0)
+      const abz = (FACE_VERTS[ib + 2] ?? 0) - (FACE_VERTS[ia + 2] ?? 0)
+      const acx = (FACE_VERTS[ic] ?? 0) - (FACE_VERTS[ia] ?? 0)
+      const acy = (FACE_VERTS[ic + 1] ?? 0) - (FACE_VERTS[ia + 1] ?? 0)
+      const acz = (FACE_VERTS[ic + 2] ?? 0) - (FACE_VERTS[ia + 2] ?? 0)
+      let nx = aby * acz - abz * acy
+      let ny = abz * acx - abx * acz
+      let nz = abx * acy - aby * acx
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1
+      nx /= nl
+      ny /= nl
+      nz /= nl
+      if (nz < 0) {
+        // Faces point outward (+z is toward the viewer for the front shell).
+        nx = -nx
+        ny = -ny
+        nz = -nz
+      }
+
+      // Slight shell thickness so the cloud has depth, not a paper surface.
+      const shell = (rand() - 0.5) * 0.03
+      x += nx * shell
+      y += ny * shell
+      z += nz * shell
+
       const i3 = i * 3
       this.homes[i3] = x
       this.homes[i3 + 1] = y
       this.homes[i3 + 2] = z
-
-      // Stylized outward normal: radial from the ellipsoid center.
-      const ox = x - e[0]
-      const oy = y - e[1]
-      const oz = z - e[2]
-      const ol = Math.sqrt(ox * ox + oy * oy + oz * oz) || 1
-      this.normals[i3] = ox / ol
-      this.normals[i3 + 1] = oy / ol
-      this.normals[i3 + 2] = oz / ol
-
-      // Deterministic scatter direction (unit-ish vector).
-      const jx = rand() * 2 - 1
-      const jy = rand() * 2 - 1
-      const jz = rand() * 2 - 1
-      const jl = Math.sqrt(jx * jx + jy * jy + jz * jz) || 1
-      this.jitter[i3] = jx / jl
-      this.jitter[i3 + 1] = jy / jl
-      this.jitter[i3 + 2] = jz / jl
-
+      this.normals[i3] = nx
+      this.normals[i3 + 1] = ny
+      this.normals[i3 + 2] = nz
       this.phase[i] = rand() * TWO_PI
 
-      const mx = x - mouthX
-      const my = y - mouthY
-      const mz = z - mouthZ
-      const mw = Math.exp(-(mx * mx + my * my + mz * mz) / mouthSigma2)
-      this.mouthW[i] = mw < 0.02 ? 0 : mw
+      // Rim-light brightness: surfaces curving away from the camera glow;
+      // flat cheeks/forehead stay dim. On top: eyes and the mouth slit are
+      // DARK holes wrapped in bright rings, brows/lips/nose get a glow boost.
+      // Baked as a grayscale vertex color (material color multiplies it).
+      const rim = Math.pow(1 - Math.abs(nz), 0.85)
+      const eyeLIn = gauss(x - this.eyeLC[0], y - this.eyeLC[1], z - this.eyeLC[2], 0.055)
+      const eyeRIn = gauss(x - this.eyeRC[0], y - this.eyeRC[1], z - this.eyeRC[2], 0.055)
+      const mouthIn = gauss(x - mouthC[0], y - mouthC[1], z - mouthC[2], 0.045)
+      const browB =
+        gauss(x - browL[0], y - browL[1], z - browL[2], 0.1) +
+        gauss(x - browR[0], y - browR[1], z - browR[2], 0.1)
+      const lipB =
+        gauss(x - lipUp[0], y - lipUp[1], z - lipUp[2], 0.09) +
+        gauss(x - lipLo[0], y - lipLo[1], z - lipLo[2], 0.09)
+      const noseB = gauss(x - nose[0], y - nose[1], z - nose[2], 0.12)
+      let b = 0.12 + 1.3 * rim + 0.5 * browB + 0.5 * lipB + 0.4 * noseB
+      b *= 1 - 0.85 * Math.min(1, eyeLIn + eyeRIn) // dark sockets make the iris pop
+      b *= 1 - 0.55 * mouthIn // mouth slit shadow
+      b = Math.min(1.4, b + rand() * 0.06)
+      this.colors[i3] = b
+      this.colors[i3 + 1] = b
+      this.colors[i3 + 2] = b
+
+      // --- expression-region weights -----------------------------------
+      // Jaw: ramp from just above the upper lip down to the chin.
+      const jaw = Math.min(1, Math.max(0, (lipTop + 0.04 - y) / (lipTop + 0.04 - (chinY + 0.05))))
+      this.jawW[i] = jaw * jaw * (3 - 2 * jaw) // smoothstep
+      this.lipUpW[i] = gauss(x - lipUp[0], y - lipUp[1], z - lipUp[2], 0.09)
+      this.cornerW[i] =
+        gauss(x - cornerL[0], y - cornerL[1], z - cornerL[2], 0.07) +
+        gauss(x - cornerR[0], y - cornerR[1], z - cornerR[2], 0.07)
+      this.browW[i] =
+        gauss(x - browL[0], y - browL[1], z - browL[2], 0.1) +
+        gauss(x - browR[0], y - browR[1], z - browR[2], 0.1)
+      this.eyeLW[i] = gauss(x - this.eyeLC[0], y - this.eyeLC[1], z - this.eyeLC[2], 0.1)
+      this.eyeRW[i] = gauss(x - this.eyeRC[0], y - this.eyeRC[1], z - this.eyeRC[2], 0.1)
 
       if (y < yMin) yMin = y
       if (y > yMax) yMax = y
     }
 
+    // Iris clusters: dense bright disks slightly proud of the lid surface.
+    for (let k = 0; k < irisN * 2; k++) {
+      const i = mainCount + k
+      const i3 = i * 3
+      const c = k < irisN ? this.eyeLC : this.eyeRC
+      const ang = rand() * TWO_PI
+      const rad = Math.sqrt(rand()) * 0.042
+      const x = c[0] + Math.cos(ang) * rad
+      const y = c[1] + Math.sin(ang) * rad * 0.8
+      const z = c[2] + 0.03 + rand() * 0.012
+      this.homes[i3] = x
+      this.homes[i3 + 1] = y
+      this.homes[i3 + 2] = z
+      this.normals[i3] = 0
+      this.normals[i3 + 1] = 0
+      this.normals[i3 + 2] = 1
+      this.phase[i] = rand() * TWO_PI
+      this.jawW[i] = 0
+      this.lipUpW[i] = 0
+      this.cornerW[i] = 0
+      this.browW[i] = 0
+      this.eyeLW[i] = k < irisN ? 1 : 0
+      this.eyeRW[i] = k < irisN ? 0 : 1
+      const b = 1.0 + rand() * 0.3
+      this.colors[i3] = b
+      this.colors[i3 + 1] = b
+      this.colors[i3 + 2] = b
+    }
+
     const ySpan = yMax - yMin || 1
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < this.count; i++) {
       const y = this.homes[i * 3 + 1] ?? 0
       const b = Math.floor(((y - yMin) / ySpan) * BAND_COUNT)
       this.bandIdx[i] = b < 0 ? 0 : b >= BAND_COUNT ? BAND_COUNT - 1 : b
@@ -189,12 +361,13 @@ export class ParticlesRenderer implements VoxheadRenderer {
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 100)
-    camera.position.set(0, 0.15, 3.6)
-    camera.lookAt(0, 0.05, 0)
+    const camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 100)
+    camera.position.set(0, 0.02, 3.4)
+    camera.lookAt(0, 0, 0)
 
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3))
+    geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3))
 
     // Soft radial sprite so points glow instead of rendering as squares.
     const spriteCanvas = document.createElement('canvas')
@@ -217,15 +390,15 @@ export class ParticlesRenderer implements VoxheadRenderer {
       size: this.size,
       sizeAttenuation: true,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      vertexColors: true,
     })
     if (texture) material.map = texture
 
     const points = new THREE.Points(geometry, material)
     points.frustumCulled = false
-    points.rotation.y = BASE_YAW
     scene.add(points)
 
     this.renderer = renderer
@@ -292,39 +465,51 @@ export class ParticlesRenderer implements VoxheadRenderer {
 
     const amp = frame.amplitude
 
-    // --- group motion ----------------------------------------------------
-    // Idle: slow turntable. Leaving idle, the yaw relaxes back to facing
-    // front (nearest full turn) so the head never speaks over its shoulder.
-    this.idleYaw += dt * 0.25 * wIdle
-    if (wIdle < 0.98) {
-      const home = Math.round(this.idleYaw / TWO_PI) * TWO_PI
-      this.idleYaw += (home - this.idleYaw) * (1 - Math.exp(-dt * 1.8)) * (1 - wIdle)
-    }
-    points.rotation.y = BASE_YAW + this.idleYaw
-    points.rotation.x =
-      wIdle * 0.03 * Math.sin(t * 0.45) + // gentle idle nod
-      wListen * -0.06 + // attentive forward tilt
-      wThink * 0.05 * Math.sin(t * 0.27)
-    points.rotation.z = wThink * 0.06 * Math.sin(t * 0.35)
-    points.scale.setScalar(1 + amp * (0.02 + 0.05 * wSpeak)) // global pulse
+    // --- expression channels ---------------------------------------------
+    // Jaw hinge angle (radians) — the main speech visual.
+    const jawOpen = Math.min(1, amp * 1.5) * (0.1 + 0.9 * wSpeak)
+    const jawAngle = jawOpen * 0.32
+    const smile = 0.12 * wSpeak + 0.16 * wListen
+    const browLift = 0.35 * wListen + 0.06 * Math.sin(t * 0.4) * wIdle
+    const browFurrow = 0.55 * wThink
+    // Deterministic blink: quick triangular close/open every ~3.8 s.
+    const bp = (t + 0.9) % 3.8
+    const blink =
+      bp > 3.6 ? 1 - Math.abs((bp - 3.6) / 0.1 - 1) : 0
 
-    // --- per-particle displacement --------------------------------------
+    // --- head motion (no turntable — a face should face you) -------------
+    points.rotation.y =
+      0.09 * Math.sin(t * 0.33) * wIdle + wThink * (0.16 + 0.05 * Math.sin(t * 0.45))
+    points.rotation.x =
+      0.03 * Math.sin(t * 0.5) * wIdle -
+      0.05 * wListen -
+      0.07 * wThink +
+      amp * 0.03 * wSpeak
+    points.rotation.z = 0.05 * wListen + 0.04 * Math.sin(t * 0.31) * wThink
+    points.scale.setScalar(1 + amp * 0.015 * wSpeak)
+
+    // --- per-particle -----------------------------------------------------
     const n = this.count
     const homes = this.homes
     const normals = this.normals
-    const jitter = this.jitter
     const phase = this.phase
-    const mouthWArr = this.mouthW
     const bandIdx = this.bandIdx
+    const jawWArr = this.jawW
+    const lipUpArr = this.lipUpW
+    const cornerArr = this.cornerW
+    const browArr = this.browW
+    const eyeLArr = this.eyeLW
+    const eyeRArr = this.eyeRW
     const pos = this.positions
 
-    const bandGain = 0.06 + 0.34 * wSpeak + 0.1 * wThink + 0.05 * wListen
-    const mouthGain = amp * (0.18 + 0.65 * wSpeak)
-    const scatterGain = mouthGain * 0.9 * wSpeak
-    const shimmerGain = wIdle * 0.022
-    const rippleGain = wListen * 0.04
-    const swirlGain = wThink * 0.3
-    const pulse = amp * 0.05
+    const bandGain = 0.015 + 0.05 * wSpeak + 0.02 * wThink
+    const shimmerGain = 0.01 * wIdle + 0.006 * wThink
+    const rippleGain = 0.018 * wListen
+    const browDy = browLift * 0.07 - browFurrow * 0.045
+    const eyeLCy = this.eyeLC[1]
+    const eyeRCy = this.eyeRC[1]
+    const pivotY = this.jawPivotY
+    const pivotZ = this.jawPivotZ
 
     for (let i = 0; i < n; i++) {
       const i3 = i * 3
@@ -332,41 +517,59 @@ export class ParticlesRenderer implements VoxheadRenderer {
       const hy = homes[i3 + 1] ?? 0
       const hz = homes[i3 + 2] ?? 0
       const ph = phase[i] ?? 0
-      const mw = mouthWArr[i] ?? 0
       const band = sBands[bandIdx[i] ?? 0] ?? 0
 
-      // Radial displacement along the outward normal.
+      // Texture: band energy + gentle shimmer along the outward normal.
       const d =
         band * bandGain +
-        pulse +
-        mw * mouthGain +
-        shimmerGain * Math.sin(t * 1.6 + ph) -
-        rippleGain * Math.sin(t * 4.2 - (hy + 1.1) * 2.6)
+        shimmerGain * Math.sin(t * 1.7 + ph) +
+        rippleGain * Math.sin(t * 4.0 - (hy + 0.9) * 3.0)
 
-      const scatter = mw * scatterGain
-      let px = hx + (normals[i3] ?? 0) * d + (jitter[i3] ?? 0) * scatter
-      let py =
-        hy +
-        (normals[i3 + 1] ?? 0) * d +
-        (jitter[i3 + 1] ?? 0) * scatter -
-        mw * amp * 0.15 * wSpeak // jaw drop
-      const pz = hz + (normals[i3 + 2] ?? 0) * d + (jitter[i3 + 2] ?? 0) * scatter
+      let px = hx + (normals[i3] ?? 0) * d
+      let py = hy + (normals[i3 + 1] ?? 0) * d
+      let pz = hz + (normals[i3 + 2] ?? 0) * d
 
-      // Thinking: slow orbital swirl — height-staggered rotation around Y.
-      if (swirlGain > 0.001) {
-        const theta = swirlGain * (Math.sin(t * 0.5 + hy * 1.7) + 0.5 * Math.sin(t * 0.23 + ph))
-        const c = Math.cos(theta)
-        const si = Math.sin(theta)
-        const rx = px * c + pz * si
-        const rz = -px * si + pz * c
-        pos[i3] = rx
-        pos[i3 + 1] = py
-        pos[i3 + 2] = rz
-      } else {
-        pos[i3] = px
-        pos[i3 + 1] = py
-        pos[i3 + 2] = pz
+      // Brows: raise / furrow (furrow also pulls inward).
+      const bw = browArr[i] ?? 0
+      if (bw > 0) {
+        py += browDy * bw
+        px -= Math.sign(hx) * browFurrow * 0.03 * bw
       }
+
+      // Smile: mouth corners out and up.
+      const cw = cornerArr[i] ?? 0
+      if (cw > 0) {
+        px += Math.sign(hx) * smile * 0.05 * cw
+        py += smile * 0.06 * cw
+      }
+
+      // Upper lip lifts slightly as the jaw opens.
+      const lu = lipUpArr[i] ?? 0
+      if (lu > 0) py += jawAngle * 0.06 * lu
+
+      // Blink: squeeze eye-region particles toward the lid line.
+      if (blink > 0) {
+        const elw = eyeLArr[i] ?? 0
+        if (elw > 0) py = py + (eyeLCy - py) * 0.75 * blink * elw
+        const erw = eyeRArr[i] ?? 0
+        if (erw > 0) py = py + (eyeRCy - py) * 0.75 * blink * erw
+      }
+
+      // Jaw: hinge rotation around the ear axis, weighted per particle.
+      const jw = jawWArr[i] ?? 0
+      if (jw > 0 && jawAngle > 0.001) {
+        const a = jawAngle * jw
+        const ca = Math.cos(a)
+        const sa = Math.sin(a)
+        const ry = py - pivotY
+        const rz = pz - pivotZ
+        py = pivotY + ry * ca - rz * sa * 0.6 // damp z-coupling a little
+        pz = pivotZ + ry * sa + rz * ca
+      }
+
+      pos[i3] = px
+      pos[i3 + 1] = py
+      pos[i3 + 2] = pz
     }
 
     const attr = geometry.getAttribute('position') as THREE.BufferAttribute
