@@ -27,6 +27,13 @@ class ElementSource implements FrameSource {
 
   private readonly silence = new Float32Array(16)
   private readonly t0 = performance.now() / 1000
+  /** Synthetic amplitude for audio-less hosts — spiked by pulse(), decays here. */
+  private level = 0
+  private lastT = 0
+
+  pulse(strength: number): void {
+    this.level = Math.max(this.level, strength)
+  }
 
   sample(): LipSyncFrame {
     const inner = this.inner
@@ -34,9 +41,14 @@ class ElementSource implements FrameSource {
       inner.state = this.state
       return inner.sample()
     }
+    const t = performance.now() / 1000 - this.t0
+    const dt = Math.min(0.25, Math.max(0, t - this.lastT))
+    this.lastT = t
+    this.level *= Math.exp(-dt * 6)
+    if (this.level < 0.01) this.level = 0
     return {
-      t: performance.now() / 1000 - this.t0,
-      amplitude: 0,
+      t,
+      amplitude: this.level,
       bands: this.silence,
       state: this.state,
     }
@@ -56,12 +68,20 @@ const Base: typeof HTMLElement =
  * `<vox-head>` — embeddable talking head.
  *
  * Attributes: `renderer` ('ascii' | 'particles', default 'ascii'), `state`
- * (avatar state, reflected both ways), `cols` / `rows` / `color` (forwarded to
- * the renderer). The head animates from the moment it is attached; call
- * `connect(input)` from a user gesture to drive it with real audio.
+ * (avatar state, reflected both ways), `cols` / `rows` / `color` / `font-size`
+ * (forwarded to the renderer). The head animates from the moment it is
+ * attached; call `connect(input)` from a user gesture to drive it with real
+ * audio, or `pulse()` per streamed token when the host has no audio.
  */
 export class VoxheadElement extends Base {
-  static readonly observedAttributes = ['state', 'renderer', 'cols', 'rows', 'color'] as const
+  static readonly observedAttributes = [
+    'state',
+    'renderer',
+    'cols',
+    'rows',
+    'color',
+    'font-size',
+  ] as const
 
   private readonly frames = new ElementSource()
   private analyser?: AnalyserSource
@@ -88,6 +108,15 @@ export class VoxheadElement extends Base {
   /** The audio analyser, once `connect()` has been called. */
   get source(): AnalyserSource | undefined {
     return this.analyser
+  }
+
+  /**
+   * Drive the mouth without audio: spike the synthetic amplitude, which
+   * decays over ~a quarter second. Call once per streamed token/word while
+   * in the 'speaking' state. Ignored while real audio is connected.
+   */
+  pulse(strength = 0.85): void {
+    this.frames.pulse(Math.min(1, Math.max(0, strength)))
   }
 
   /**
@@ -203,14 +232,16 @@ export class VoxheadElement extends Base {
     return new AsciiRenderer(this.asciiOptions())
   }
 
-  private asciiOptions(): { cols?: number; rows?: number; color?: string } {
-    const opts: { cols?: number; rows?: number; color?: string } = {}
+  private asciiOptions(): { cols?: number; rows?: number; color?: string; fontSize?: number } {
+    const opts: { cols?: number; rows?: number; color?: string; fontSize?: number } = {}
     const cols = intAttr(this, 'cols')
     if (cols !== undefined) opts.cols = cols
     const rows = intAttr(this, 'rows')
     if (rows !== undefined) opts.rows = rows
     const color = this.getAttribute('color')
     if (color) opts.color = color
+    const fontSize = intAttr(this, 'font-size')
+    if (fontSize !== undefined) opts.fontSize = fontSize
     return opts
   }
 }

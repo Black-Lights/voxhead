@@ -30,6 +30,8 @@ Drop-in web component (importing `voxhead` registers `<vox-head>`):
 
 `renderer="particles"` loads the three.js particle cloud on demand — install the optional peer dep `three` to use it. The head idles (sway, blinks, breathing) as soon as it's in the DOM, before any audio is connected.
 
+No audio in your app (text-streaming agent)? Call `head.pulse()` once per streamed token while in the `speaking` state — the synthetic amplitude spikes and decays, so the mouth flaps in rhythm with the stream.
+
 Imperative API, no web component:
 
 ```ts

@@ -27,6 +27,9 @@ Rules for both sides: implement the CLAUDE.md MVP checklist independently; never
 ## 7 — 2026-08-05 — Integration target is portfolio-website, not career-db (correction, scouted)
 Prior docs said the assistant lives in career-db. A read-only scout of both repos found: `C:\dev\career-db` is content/data only (Markdown + Python, no frontend) — it feeds the assistant `public-view.json`. The live assistant is in `C:\dev\portfolio-website` (Nuxt 3.16 + Vue 3.5, npm, SSR on, Vercel git-deploy). Integration facts that matter for voxhead: mount in `components\PublicAssistantWidget.vue` (already `<ClientOnly>`); lifecycle seam in `composables\usePublicChat.ts` (`sending` + last message content/steps → idle/thinking/speaking; `listening` has no driver — no mic exists); the site has zero audio today, so v1 wiring is state-driven (token-arrival rate as pseudo-envelope) with a later `server\api\assistant\speak.post.ts` TTS route for real lip-sync; `file:../voxhead` breaks Vercel builds — publish to npm or vendor a packed tarball; register the element via a `.client.ts` plugin + `isCustomElement` compiler option, drive it through a template ref, not attribute bindings.
 
+## 8 — 2026-08-05 — `pulse()` synthetic amplitude on `<vox-head>`
+The first real consumer (portfolio assistant, #7) streams text with no audio, so the `speaking` state alone would leave the mouth shut. `VoxheadElement.pulse(strength?)` spikes a synthetic amplitude that decays over ~250 ms; hosts call it per streamed token/word. Ignored once real audio is connected — the analyser path is unchanged. Also: `font-size` joined the forwarded ascii attributes so small embeds (panel headers) can shrink the char grid instead of overflowing.
+
 ## Session handoffs
 
 - 2026-08-05 — Scaffold session (from Personal_DB): project created, contracts + AnalyserSource + run loop + placeholder ASCII face written, `npm run verify` green, Graphify/DeepSeek configured. Next: real ASCII head (MVP task 1).
